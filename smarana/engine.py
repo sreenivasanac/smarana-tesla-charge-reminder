@@ -4,7 +4,6 @@ parked car stops sending data)."""
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import threading
@@ -19,8 +18,8 @@ from .rules import CarState, Memory, evaluate
 
 log = logging.getLogger("smarana.engine")
 
-# Memory fields that record a reminder as sent, per alert kind.
-_SENT_MARKS = {"nav": ["approach_alerted_at"], "gps": ["approach_alerted_at"], "parked": ["parked_alerted"], "low_battery": ["low_battery_alerted_on"]}
+# Per alert kind: the memory field that records it as sent, and its "not sent" value.
+_SENT_MARKS = {"nav": ("approach_alerted_at", None), "gps": ("approach_alerted_at", None), "parked": ("parked_alerted", False), "low_battery": ("low_battery_alerted_on", None)}
 
 
 def _safe_log(kind: str, text: str) -> None:
@@ -113,17 +112,16 @@ class Engine:
         with self._eval_lock:
             settings = store.load_settings()
             with self.lock:
-                before = copy.deepcopy(self.memory)
                 alerts = evaluate(settings, self.state, self.memory, datetime.now(TIMEZONE))
             for a in alerts:
                 try:
                     notify.send(settings["ntfy_topic"], a.title, a.message)
                 except Exception as e:  # a failed push must not stop the engine
                     log.exception("push failed")
-                    # Undo the "already sent" mark so the next evaluation retries this reminder.
+                    # Clear only this reminder's "sent" mark so the next evaluation retries it.
                     with self.lock:
-                        for f in _SENT_MARKS[a.kind]:
-                            setattr(self.memory, f, getattr(before, f))
+                        field_name, unsent = _SENT_MARKS[a.kind]
+                        setattr(self.memory, field_name, unsent)
                     _safe_log("error", f"Push failed: {e}")
                     continue
                 _safe_log(a.kind, f"{a.title}: {a.message}")
