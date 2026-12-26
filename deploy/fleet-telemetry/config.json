@@ -1,0 +1,23 @@
+{
+  "host": "0.0.0.0",
+  "port": 4443,
+  "log_level": "info",
+  "json_log_enable": true,
+  "namespace": "tesla_telemetry",
+  "reliable_ack": false,
+  "records": {
+    "V": ["mqtt"],
+    "connectivity": ["mqtt"]
+  },
+  "mqtt": {
+    "broker": "mosquitto:1883",
+    "client_id": "fleet-telemetry",
+    "topic_base": "telemetry",
+    "qos": 1,
+    "retained": false
+  },
+  "tls": {
+    "server_cert": "/etc/certs/server/server.crt",
+    "server_key": "/etc/certs/server/server.key"
+  }
+}

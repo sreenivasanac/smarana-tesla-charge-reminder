@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<header><div><h1>{{ app_name }}</h1><p class="tag">{{ tagline }}</p></div></header>
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+<form method="post" action="/app/login" class="card stack">
+  <label for="pw">Password</label>
+  <input id="pw" type="password" name="password" autocomplete="current-password" required autofocus>
+  <button type="submit">Sign in</button>
+</form>
+{% endblock %}

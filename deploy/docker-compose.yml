@@ -1,0 +1,20 @@
+# Tesla's telemetry server (the car connects to it on port 4443) and a local MQTT broker
+# it publishes to. The smarana service (systemd, see deploy/systemd) reads from the broker.
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.1.4-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1883:1883"   # loopback only; never exposed publicly
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+  fleet-telemetry:
+    image: tesla/fleet-telemetry:v0.10.2
+    restart: unless-stopped
+    depends_on: [mosquitto]
+    command: ["/fleet-telemetry", "-config=/etc/fleet-telemetry/config.json"]
+    ports:
+      - "4443:4443"
+    volumes:
+      - ./fleet-telemetry/config.json:/etc/fleet-telemetry/config.json:ro
+      - ../secrets/telemetry:/etc/certs/server:ro

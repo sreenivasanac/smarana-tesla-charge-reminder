@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block body %}
+<header>
+  <div><h1>{{ app_name }}</h1><p class="tag">{{ tagline }}</p></div>
+  <form method="post" action="/app/logout"><button class="linkbtn">Sign out</button></form>
+</header>
+{% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<h2>Car now</h2>
+<div class="stat">
+  <div><b>{{ status.soc if status.soc is not none else "–" }}{% if status.soc is not none %}%{% endif %}</b><span>Battery</span></div>
+  <div><b>{{ status.plugged }}</b><span>Charger</span></div>
+  <div><b>{{ status.distance or "Set home" }}</b><span>From home{% if status.eta is not none %} · ETA {{ status.eta }} min{% endif %}</span></div>
+  <div><b>{{ status.gear }}</b><span>Last data {{ status.feed }}{% if not status.mqtt %} · feed offline{% endif %}</span></div>
+</div>
+
+<h2>Home</h2>
+<div class="card">
+  {% if s.home %}<p style="margin:0 0 .6rem">Home pin set.<span class="hint">{{ "%.5f"|format(s.home.lat) }}, {{ "%.5f"|format(s.home.lon) }}</span></p>
+  {% else %}<p style="margin:0 0 .6rem">No home yet. Park at your apartment's chargers, then tap below.</p>{% endif %}
+  <form method="post" action="/app/home-from-car"><button class="ghost" type="submit">Use car's current location as home</button></form>
+</div>
+
+<form method="post" action="/app/settings">
+  <h2>Reminder window</h2>
+  <div class="card">
+    <div class="row"><label for="ws">From<span class="hint">Pacific time</span></label><input id="ws" type="time" name="window_start" value="{{ s.window_start }}" required></div>
+    <div class="row"><label for="we">Until</label><input id="we" type="time" name="window_end" value="{{ s.window_end }}" required></div>
+    <div class="row"><label for="bg">Only if battery below<span class="hint">100 = always remind</span></label><input id="bg" type="number" name="battery_gate_pct" min="5" max="100" value="{{ s.battery_gate_pct }}"></div>
+  </div>
+
+  <h2>When to remind</h2>
+  <div class="card">
+    <div class="row"><label for="nav">Navigating home<span class="hint">When arrival is this many minutes away</span></label><input id="nav" type="checkbox" name="nav_enabled" {% if s.nav_enabled %}checked{% endif %}></div>
+    <div class="row"><label for="eta">Minutes before arrival</label><input id="eta" type="number" name="eta_minutes" min="1" max="30" value="{{ s.eta_minutes }}"></div>
+    <div class="row"><label for="gps">Near home by GPS<span class="hint">When the car drives into this radius</span></label><input id="gps" type="checkbox" name="gps_enabled" {% if s.gps_enabled %}checked{% endif %}></div>
+    <div class="row"><label for="rad">Radius (metres)</label><input id="rad" type="number" name="radius_m" min="100" max="10000" step="50" value="{{ s.radius_m }}"></div>
+    <div class="row"><label for="pk">Parked and still unplugged<span class="hint">Backup reminder after parking at home</span></label><input id="pk" type="checkbox" name="parked_enabled" {% if s.parked_enabled %}checked{% endif %}></div>
+    <div class="row"><label for="pm">Minutes after parking</label><input id="pm" type="number" name="parked_minutes" min="1" max="240" value="{{ s.parked_minutes }}"></div>
+  </div>
+
+  <h2>Low battery at home</h2>
+  <div class="card">
+    <div class="row"><label for="lb">Remind when parked at home with low battery<span class="hint">Once a day, inside its own window</span></label><input id="lb" type="checkbox" name="low_battery_enabled" {% if s.low_battery_enabled %}checked{% endif %}></div>
+    <div class="row"><label for="lbp">Battery below (%)</label><input id="lbp" type="number" name="low_battery_pct" min="5" max="100" value="{{ s.low_battery_pct }}"></div>
+    <div class="row"><label for="lbs">From</label><input id="lbs" type="time" name="low_battery_window_start" value="{{ s.low_battery_window_start }}" required></div>
+    <div class="row"><label for="lbe">Until</label><input id="lbe" type="time" name="low_battery_window_end" value="{{ s.low_battery_window_end }}" required></div>
+  </div>
+
+  <h2>All reminders</h2>
+  <div class="card">
+    <div class="row"><label for="pz">Pause all reminders</label><input id="pz" type="checkbox" name="paused" {% if s.paused %}checked{% endif %}></div>
+  </div>
+  <div class="stack"><button type="submit">Save settings</button></div>
+</form>
+
+<h2>Notifications</h2>
+<div class="card">
+  <p style="margin:0">In the <b>ntfy</b> app, tap <b>+</b> and subscribe to this topic:</p>
+  <p><code>{{ s.ntfy_topic }}</code></p>
+  <form method="post" action="/app/test"><button class="ghost" type="submit">Send a test notification</button></form>
+</div>
+
+<h2>Recent</h2>
+<div class="card">
+  {% if events %}<ul class="events">{% for e in events %}<li><time>{{ e.at[:16].replace("T", " ") }}</time>{{ e.text }}</li>{% endfor %}</ul>
+  {% else %}<p style="margin:0;color:var(--mute)">Nothing yet.</p>{% endif %}
+</div>
+{% endblock %}

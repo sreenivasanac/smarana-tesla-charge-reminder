@@ -1,0 +1,127 @@
+from datetime import datetime, timedelta
+
+from smarana.config import TIMEZONE
+from smarana.rules import DEFAULT_SETTINGS, CarState, Memory, evaluate, in_window
+
+HOME = {"lat": 37.4000, "lon": -122.1000}
+FAR = (37.5000, -122.1000)  # ~11 km north
+NEAR = (37.4050, -122.1000)  # ~556 m north
+AT_HOME = (37.4001, -122.1000)  # ~11 m
+
+
+def settings(**kw):
+    return {**DEFAULT_SETTINGS, "home": HOME, "ntfy_topic": "t", **kw}
+
+
+def at(h, m=0):
+    return datetime(2026, 12, 26, h, m, tzinfo=TIMEZONE)
+
+
+def car(pos, gear: str | None = "ShiftStateD", charge: str | None = "DetailedChargeStateDisconnected", soc=50.0, **kw):
+    return CarState(lat=pos[0], lon=pos[1], gear=gear, charge_state=charge, soc=soc, **kw)
+
+
+def test_window_simple_and_overnight():
+    assert in_window(at(17), "17:00", "22:00")
+    assert not in_window(at(22), "17:00", "22:00")
+    assert in_window(at(23), "22:00", "02:00")
+    assert in_window(at(1), "22:00", "02:00")
+    assert not in_window(at(3), "22:00", "02:00")
+
+
+def test_gps_alert_once_when_entering_radius():
+    s, mem = settings(), Memory()
+    assert evaluate(s, car(FAR), mem, at(18)) == []
+    alerts = evaluate(s, car(NEAR), mem, at(18, 5))
+    assert [a.kind for a in alerts] == ["gps"]
+    assert evaluate(s, car(NEAR), mem, at(18, 6)) == []
+
+
+def test_no_alert_outside_window_or_when_plugged():
+    s = settings()
+    mem = Memory()
+    evaluate(s, car(FAR), mem, at(15))
+    assert evaluate(s, car(NEAR), mem, at(15, 5)) == []
+    mem = Memory()
+    evaluate(s, car(FAR, charge="DetailedChargeStateCharging"), mem, at(18))
+    assert evaluate(s, car(NEAR, charge="DetailedChargeStateCharging"), mem, at(18, 5)) == []
+
+
+def test_unknown_plug_state_stays_quiet():
+    mem = Memory()
+    evaluate(settings(), car(FAR, charge=None), mem, at(18))
+    assert evaluate(settings(), car(NEAR, charge=None), mem, at(18, 5)) == []
+
+
+def test_nav_eta_alert_before_radius():
+    s, mem = settings(), Memory()
+    st = car(FAR, dest_lat=HOME["lat"], dest_lon=HOME["lon"], minutes_to_arrival=2.5)
+    assert [a.kind for a in evaluate(s, st, mem, at(19))] == ["nav"]
+    # Entering the radius on the same drive does not alert again.
+    assert evaluate(s, car(NEAR), mem, at(19, 3)) == []
+
+
+def test_nav_to_somewhere_else_does_not_alert():
+    st = car(FAR, dest_lat=37.0, dest_lon=-121.0, minutes_to_arrival=2)
+    assert evaluate(settings(gps_enabled=False), st, Memory(), at(19)) == []
+
+
+def test_leaving_home_does_not_alert():
+    s, mem = settings(), Memory()
+    evaluate(s, car(AT_HOME, gear="ShiftStateP"), mem, at(18))
+    assert evaluate(s, car(NEAR), mem, at(18, 1)) == []
+
+
+def test_parked_backup_after_minutes_and_once():
+    s, mem = settings(), Memory()
+    evaluate(s, car(FAR), mem, at(18))
+    evaluate(s, car(NEAR), mem, at(18, 2))  # gps alert
+    assert evaluate(s, car(AT_HOME, gear="ShiftStateP"), mem, at(18, 5)) == []
+    assert evaluate(s, car(AT_HOME, gear=None), mem, at(18, 15)) == []
+    assert [a.kind for a in evaluate(s, car(AT_HOME, gear=None), mem, at(18, 20))] == ["parked"]
+    assert evaluate(s, car(AT_HOME, gear=None), mem, at(18, 40)) == []
+
+
+def test_plugging_in_cancels_parked_backup():
+    s, mem = settings(), Memory()
+    evaluate(s, car(AT_HOME, gear="ShiftStateP"), mem, at(18))
+    evaluate(s, car(AT_HOME, gear="ShiftStateP", charge="DetailedChargeStateCharging"), mem, at(18, 5))
+    assert evaluate(s, car(AT_HOME, gear="ShiftStateP", charge="DetailedChargeStateCharging"), mem, at(18, 30)) == []
+
+
+def test_battery_gate():
+    s, mem = settings(battery_gate_pct=60), Memory()
+    evaluate(s, car(FAR, soc=80), mem, at(18))
+    assert evaluate(s, car(NEAR, soc=80), mem, at(18, 5)) == []
+
+
+def test_low_battery_at_home_once_a_day():
+    s = settings(low_battery_enabled=True, low_battery_pct=40, parked_enabled=False)
+    mem = Memory()
+    assert evaluate(s, car(AT_HOME, gear="ShiftStateP", soc=50), mem, at(18)) == []
+    assert [a.kind for a in evaluate(s, car(AT_HOME, gear="ShiftStateP", soc=30), mem, at(18, 1))] == ["low_battery"]
+    assert evaluate(s, car(AT_HOME, gear="ShiftStateP", soc=30), mem, at(20)) == []
+    nxt = at(18) + timedelta(days=1)
+    assert [a.kind for a in evaluate(s, car(AT_HOME, gear="ShiftStateP", soc=30), mem, nxt)] == ["low_battery"]
+
+
+def test_paused_sends_nothing():
+    mem = Memory()
+    evaluate(settings(paused=True), car(FAR), mem, at(18))
+    assert evaluate(settings(paused=True), car(NEAR), mem, at(18, 5)) == []
+
+
+def test_car_state_survives_restart(tmp_path, monkeypatch):
+    import smarana.store as store
+
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    from smarana.engine import Engine
+
+    e = Engine()
+    e.apply_field("Gear", "ShiftStateP")
+    e.apply_field("DetailedChargeState", "DetailedChargeStateDisconnected")
+    e._persist_state()
+    restored = Engine()
+    assert restored.state.gear == "ShiftStateP"
+    assert restored.state.charge_state == "DetailedChargeStateDisconnected"
+    assert restored.last_message_at is not None
