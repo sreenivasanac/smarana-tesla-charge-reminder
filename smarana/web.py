@@ -142,7 +142,7 @@ def home_from_car(request: Request):
         return RedirectResponse("/app", status_code=303)
     st = engine.state
     # Prefer the live feed (free, and the car is awake if it sent data recently); else ask Tesla.
-    fresh = st.updated_at is not None and (datetime.now(TIMEZONE) - st.updated_at).total_seconds() < 600
+    fresh = st.location_at is not None and (datetime.now(TIMEZONE) - st.location_at).total_seconds() < 600
     try:
         if fresh and st.lat is not None and st.lon is not None:
             lat, lon = st.lat, st.lon

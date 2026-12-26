@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 
-from .config import HOME_PARKED_RADIUS_M, NAV_DEST_MATCH_M
+from .config import APPROACH_EPISODE_HOURS, HOME_PARKED_RADIUS_M, NAV_DEST_MATCH_M
 
 DEFAULT_SETTINGS: dict = {
     "home": None,  # {"lat": float, "lon": float}
@@ -40,6 +40,7 @@ class CarState:
     charge_state: str | None = None  # e.g. "DetailedChargeStateDisconnected"
     soc: float | None = None
     updated_at: datetime | None = None
+    location_at: datetime | None = None  # when lat/lon last changed (updated_at moves for any field)
 
 
 @dataclass
@@ -47,7 +48,7 @@ class Memory:
     """What the rules remember between evaluations, so each reminder fires once per episode."""
 
     was_outside_radius: bool = True
-    approach_alerted: bool = False
+    approach_alerted_at: datetime | None = None
     parked_since: datetime | None = None
     parked_alerted: bool = False
     low_battery_alerted_on: str | None = None  # date string of the last low-battery reminder
@@ -84,9 +85,9 @@ def in_window(now: datetime, start: str, end: str) -> bool:
 
 def is_plugged(state: CarState) -> bool | None:
     """None when the plug state is unknown, so the rules stay quiet instead of guessing."""
-    if not state.charge_state:
+    if not state.charge_state or state.charge_state.endswith("Unknown"):
         return None
-    return not state.charge_state.endswith(("Disconnected", "Unknown"))
+    return not state.charge_state.endswith("Disconnected")
 
 
 def is_driving(state: CarState) -> bool:
@@ -124,13 +125,18 @@ def evaluate(settings: dict, state: CarState, mem: Memory, now: datetime) -> lis
     gate = float(settings["battery_gate_pct"])
     battery_ok_to_remind = gate >= 100 or state.soc is None or state.soc < gate
 
-    # Leaving the area ends the approach episode, so the next drive home can alert again.
+    # An approach episode ends when the car drives back out of the area after being inside it,
+    # when it parks at home, or after APPROACH_EPISODE_HOURS (e.g. it turned around before arriving).
+    if dist > radius * 1.5 and not mem.was_outside_radius:
+        mem.was_outside_radius = True
+        mem.approach_alerted_at = None
+    if mem.approach_alerted_at and now - mem.approach_alerted_at > timedelta(hours=APPROACH_EPISODE_HOURS):
+        mem.approach_alerted_at = None
     if dist > radius * 1.5:
         mem.was_outside_radius = True
-        mem.approach_alerted = False
 
     # --- Approaching home: navigation ETA or entering the GPS radius ---
-    if window and plugged is False and battery_ok_to_remind and not mem.approach_alerted and is_driving(state):
+    if window and plugged is False and battery_ok_to_remind and mem.approach_alerted_at is None and is_driving(state):
         nav_home = (
             state.dest_lat is not None
             and state.dest_lon is not None
@@ -139,15 +145,17 @@ def evaluate(settings: dict, state: CarState, mem: Memory, now: datetime) -> lis
         )
         if settings["nav_enabled"] and nav_home and state.minutes_to_arrival is not None and 0 <= state.minutes_to_arrival <= float(settings["eta_minutes"]):
             alerts.append(Alert("nav", "Plug in when you park", f"About {max(1, round(state.minutes_to_arrival))} min from home and not charging.{_battery_text(state)}"))
-            mem.approach_alerted = True
+            mem.approach_alerted_at = now
         elif settings["gps_enabled"] and dist <= radius and mem.was_outside_radius:
             alerts.append(Alert("gps", "Almost home: plug in", f"{round(dist)} m from home and not charging.{_battery_text(state)}"))
-            mem.approach_alerted = True
+            mem.approach_alerted_at = now
     if dist <= radius and not is_driving(state):
         mem.was_outside_radius = False
 
     # --- Parked at home ---
     at_home_parked = dist <= HOME_PARKED_RADIUS_M and is_parked(state)
+    if at_home_parked:
+        mem.approach_alerted_at = None  # arriving home ends the approach episode
     if at_home_parked and plugged is False:
         if mem.parked_since is None:
             mem.parked_since = now

@@ -14,7 +14,7 @@
     "client_id": "fleet-telemetry",
     "topic_base": "telemetry",
     "qos": 1,
-    "retained": false
+    "retained": true
   },
   "tls": {
     "server_cert": "/etc/certs/server/server.crt",

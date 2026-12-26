@@ -4,6 +4,7 @@ parked car stops sending data)."""
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -13,10 +14,13 @@ from datetime import datetime
 import paho.mqtt.client as mqtt
 
 from . import notify, store
-from .config import MQTT_HOST, MQTT_PORT, MQTT_TOPIC_BASE, TICK_SECONDS, TIMEZONE
+from .config import MQTT_HOST, MQTT_PORT, MQTT_TOPIC_BASE, TESLA_VIN, TICK_SECONDS, TIMEZONE
 from .rules import CarState, Memory, evaluate
 
 log = logging.getLogger("smarana.engine")
+
+# Memory fields that record a reminder as sent, per alert kind.
+_SENT_MARKS = {"nav": ["approach_alerted_at"], "gps": ["approach_alerted_at"], "parked": ["parked_alerted"], "low_battery": ["low_battery_alerted_on"]}
 
 
 class Engine:
@@ -33,14 +37,18 @@ class Engine:
     def _restore_state() -> CarState:
         saved = store.load_car_state()
         known = {f for f in CarState.__dataclass_fields__}
-        state = CarState(**{k: v for k, v in saved.items() if k in known and k != "updated_at"})
-        if saved.get("updated_at"):
-            state.updated_at = datetime.fromisoformat(saved["updated_at"])
+        times = ("updated_at", "location_at")
+        state = CarState(**{k: v for k, v in saved.items() if k in known and k not in times})
+        for k in times:
+            if saved.get(k):
+                setattr(state, k, datetime.fromisoformat(saved[k]))
         return state
 
     def _persist_state(self) -> None:
         data = asdict(self.state)
-        data["updated_at"] = self.state.updated_at.isoformat() if self.state.updated_at else None
+        for k in ("updated_at", "location_at"):
+            v = getattr(self.state, k)
+            data[k] = v.isoformat() if v else None
         store.save_car_state(data)
 
     # ---- telemetry input ----
@@ -50,6 +58,7 @@ class Engine:
         if name == "Location":
             if value:
                 s.lat, s.lon = value.get("latitude"), value.get("longitude")
+                s.location_at = datetime.now(TIMEZONE)
         elif name == "DestinationLocation":
             s.dest_lat, s.dest_lon = (value.get("latitude"), value.get("longitude")) if value else (None, None)
         elif name == "MinutesToArrival":
@@ -69,6 +78,8 @@ class Engine:
         parts = msg.topic.split("/")
         # Topic shape: <base>/<VIN>/v/<Field>; connectivity and alerts topics are ignored.
         if len(parts) != 4 or parts[2] != "v":
+            return
+        if TESLA_VIN and parts[1] != TESLA_VIN:
             return
         try:
             value = json.loads(msg.payload) if msg.payload else None
@@ -92,6 +103,7 @@ class Engine:
     def run_rules(self) -> None:
         settings = store.load_settings()
         with self.lock:
+            before = copy.deepcopy(self.memory)
             alerts = evaluate(settings, self.state, self.memory, datetime.now(TIMEZONE))
         for a in alerts:
             try:
@@ -100,6 +112,10 @@ class Engine:
             except Exception as e:  # a failed push must not stop the engine
                 log.exception("push failed")
                 store.log_event("error", f"Push failed: {e}")
+                # Undo the "already sent" mark so the next evaluation retries this reminder.
+                with self.lock:
+                    for f in _SENT_MARKS[a.kind]:
+                        setattr(self.memory, f, getattr(before, f))
 
     def _ticker(self) -> None:
         while not self._stop.wait(TICK_SECONDS):

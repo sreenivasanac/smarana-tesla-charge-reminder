@@ -11,7 +11,7 @@ TIMEZONE = ZoneInfo(os.environ.get("SMARANA_TIMEZONE", "America/Los_Angeles"))
 DATA_DIR = Path(os.environ.get("SMARANA_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
 
 # Tesla Fleet API
-TESLA_AUTH_URL = "https://auth.tesla.com/oauth2/v3/token"
+TESLA_AUTH_URL = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"  # token exchange/refresh; sign-in page stays on auth.tesla.com
 TESLA_AUDIENCE = os.environ.get("TESLA_AUDIENCE", "https://fleet-api.prd.na.vn.cloud.tesla.com")
 TESLA_CLIENT_ID = os.environ.get("TESLA_CLIENT_ID", "")
 TESLA_VIN = os.environ.get("TESLA_VIN", "")
@@ -31,4 +31,5 @@ SESSION_SECRET = os.environ.get("SMARANA_SESSION_SECRET", "")
 # Rule tuning that is not exposed in settings
 HOME_PARKED_RADIUS_M = 200  # "parked at home" means within this distance of the home pin
 NAV_DEST_MATCH_M = 300  # a navigation destination this close to home counts as "going home"
+APPROACH_EPISODE_HOURS = 2  # an unfinished approach stops blocking new approach reminders after this
 TICK_SECONDS = 30  # how often time-based rules (parked 15 min, low battery) are re-checked

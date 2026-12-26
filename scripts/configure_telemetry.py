@@ -90,6 +90,9 @@ def main() -> None:
         else:
             raise SystemExit("Proxy did not start")
         print("configure:", resp.status_code, resp.text[:800])
+        result = resp.json().get("response", {}) if resp.status_code == 200 else {}
+        if resp.status_code != 200 or TESLA_VIN in str(result.get("skipped_vehicles", {})):
+            raise SystemExit(f"Tesla did not apply the config ({resp.status_code}).")
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 

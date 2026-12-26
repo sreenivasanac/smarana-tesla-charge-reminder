@@ -21,11 +21,14 @@ def access_token() -> str:
         return tokens["access_token"]
     if not tokens.get("refresh_token"):
         raise TeslaError("No Tesla sign-in saved. Sign in again.")
-    resp = httpx.post(
-        TESLA_AUTH_URL,
-        data={"grant_type": "refresh_token", "client_id": TESLA_CLIENT_ID, "refresh_token": tokens["refresh_token"]},
-        timeout=20,
-    )
+    try:
+        resp = httpx.post(
+            TESLA_AUTH_URL,
+            data={"grant_type": "refresh_token", "client_id": TESLA_CLIENT_ID, "refresh_token": tokens["refresh_token"]},
+            timeout=20,
+        )
+    except httpx.RequestError as e:
+        raise TeslaError(f"Could not reach Tesla: {e.__class__.__name__}") from e
     if resp.status_code != 200:
         raise TeslaError(f"Tesla token refresh failed ({resp.status_code}).")
     data = resp.json()
@@ -40,12 +43,15 @@ def access_token() -> str:
 
 def current_location() -> tuple[float, float]:
     """Ask the car where it is right now. Fails with a readable message if the car is asleep."""
-    resp = httpx.get(
-        f"{TESLA_AUDIENCE}/api/1/vehicles/{TESLA_VIN}/vehicle_data",
-        params={"endpoints": "location_data;drive_state"},
-        headers={"Authorization": f"Bearer {access_token()}"},
-        timeout=30,
-    )
+    try:
+        resp = httpx.get(
+            f"{TESLA_AUDIENCE}/api/1/vehicles/{TESLA_VIN}/vehicle_data",
+            params={"endpoints": "location_data;drive_state"},
+            headers={"Authorization": f"Bearer {access_token()}"},
+            timeout=30,
+        )
+    except httpx.RequestError as e:
+        raise TeslaError(f"Could not reach Tesla: {e.__class__.__name__}") from e
     if resp.status_code == 408:
         raise TeslaError("The car is asleep. Open the Tesla app to wake it, then try again.")
     if resp.status_code != 200:

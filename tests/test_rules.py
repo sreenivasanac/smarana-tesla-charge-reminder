@@ -125,3 +125,55 @@ def test_car_state_survives_restart(tmp_path, monkeypatch):
     assert restored.state.gear == "ShiftStateP"
     assert restored.state.charge_state == "DetailedChargeStateDisconnected"
     assert restored.last_message_at is not None
+
+
+def test_nav_alert_far_out_does_not_repeat():
+    # Highway: 3 min out can be well beyond 1.5x the radius; updates must not re-alert.
+    s, mem = settings(), Memory()
+    st = car(FAR, dest_lat=HOME["lat"], dest_lon=HOME["lon"], minutes_to_arrival=2.8)
+    assert [a.kind for a in evaluate(s, st, mem, at(19))] == ["nav"]
+    st.minutes_to_arrival = 2.5
+    assert evaluate(s, st, mem, at(19, 1)) == []
+    assert evaluate(s, car(NEAR), mem, at(19, 2)) == []
+
+
+def test_unknown_charge_enum_stays_quiet():
+    mem = Memory()
+    evaluate(settings(), car(FAR, charge="DetailedChargeStateUnknown"), mem, at(18))
+    assert evaluate(settings(), car(NEAR, charge="DetailedChargeStateUnknown"), mem, at(18, 5)) == []
+
+
+def test_next_drive_home_alerts_again():
+    s, mem = settings(), Memory()
+    evaluate(s, car(FAR), mem, at(18))
+    assert [a.kind for a in evaluate(s, car(NEAR), mem, at(18, 5))] == ["gps"]
+    evaluate(s, car(AT_HOME, gear="ShiftStateP"), mem, at(18, 7))
+    evaluate(s, car(FAR), mem, at(19))  # left again
+    assert [a.kind for a in evaluate(s, car(NEAR), mem, at(20))] == ["gps"]
+
+
+def test_failed_push_is_retried(tmp_path, monkeypatch):
+    import smarana.store as store
+    import smarana.engine as engine_mod
+
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    store.save_settings(settings())
+    sent, fail = [], {"on": True}
+
+    def fake_send(topic, title, message, priority="high"):
+        if fail["on"]:
+            raise RuntimeError("network down")
+        sent.append(title)
+
+    monkeypatch.setattr(engine_mod.notify, "send", fake_send)
+    e = engine_mod.Engine()
+    e.state = car(FAR)
+    e.memory = Memory()
+    monkeypatch.setattr(engine_mod, "datetime", type("D", (), {"now": staticmethod(lambda tz=None: at(18))}))
+    e.run_rules()
+    e.state = car(NEAR)
+    e.run_rules()
+    assert sent == [] and e.memory.approach_alerted_at is None
+    fail["on"] = False
+    e.run_rules()
+    assert sent == ["Almost home: plug in"]
