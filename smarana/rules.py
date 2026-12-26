@@ -48,6 +48,7 @@ class Memory:
     """What the rules remember between evaluations, so each reminder fires once per episode."""
 
     was_outside_radius: bool = True
+    entered_radius: bool = False  # inside the radius at some point during this trip
     approach_alerted_at: datetime | None = None
     parked_since: datetime | None = None
     parked_alerted: bool = False
@@ -127,8 +128,8 @@ def evaluate(settings: dict, state: CarState, mem: Memory, now: datetime) -> lis
 
     # An approach episode ends when the car drives back out of the area after being inside it,
     # when it parks at home, or after APPROACH_EPISODE_HOURS (e.g. it turned around before arriving).
-    if dist > radius * 1.5 and not mem.was_outside_radius:
-        mem.was_outside_radius = True
+    if dist > radius * 1.5 and mem.entered_radius:
+        mem.entered_radius = False
         mem.approach_alerted_at = None
     if mem.approach_alerted_at and now - mem.approach_alerted_at > timedelta(hours=APPROACH_EPISODE_HOURS):
         mem.approach_alerted_at = None
@@ -149,8 +150,10 @@ def evaluate(settings: dict, state: CarState, mem: Memory, now: datetime) -> lis
         elif settings["gps_enabled"] and dist <= radius and mem.was_outside_radius:
             alerts.append(Alert("gps", "Almost home: plug in", f"{round(dist)} m from home and not charging.{_battery_text(state)}"))
             mem.approach_alerted_at = now
-    if dist <= radius and not is_driving(state):
-        mem.was_outside_radius = False
+    if dist <= radius:
+        mem.entered_radius = True
+        if not is_driving(state):
+            mem.was_outside_radius = False
 
     # --- Parked at home ---
     at_home_parked = dist <= HOME_PARKED_RADIUS_M and is_parked(state)

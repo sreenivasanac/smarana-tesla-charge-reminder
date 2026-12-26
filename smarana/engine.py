@@ -23,11 +23,19 @@ log = logging.getLogger("smarana.engine")
 _SENT_MARKS = {"nav": ["approach_alerted_at"], "gps": ["approach_alerted_at"], "parked": ["parked_alerted"], "low_battery": ["low_battery_alerted_on"]}
 
 
+def _safe_log(kind: str, text: str) -> None:
+    try:
+        store.log_event(kind, text)
+    except OSError:
+        log.exception("event log write failed")
+
+
 class Engine:
     def __init__(self) -> None:
         self.state = self._restore_state()
         self.memory = Memory()
         self.lock = threading.Lock()
+        self._eval_lock = threading.Lock()  # one evaluation+delivery at a time, so a retry restore can't clobber a newer mark
         self.last_message_at: datetime | None = self.state.updated_at
         self.connected = False
         self._stop = threading.Event()
@@ -52,13 +60,14 @@ class Engine:
         store.save_car_state(data)
 
     # ---- telemetry input ----
-    def apply_field(self, name: str, value) -> None:
+    def apply_field(self, name: str, value, replayed: bool = False) -> None:
         """Copy one telemetry field into the car state. `value` is None when the car reports it invalid."""
         s = self.state
         if name == "Location":
             if value:
                 s.lat, s.lon = value.get("latitude"), value.get("longitude")
-                s.location_at = datetime.now(TIMEZONE)
+                if not replayed:  # a retained message replayed on reconnect may be hours old
+                    s.location_at = datetime.now(TIMEZONE)
         elif name == "DestinationLocation":
             s.dest_lat, s.dest_lon = (value.get("latitude"), value.get("longitude")) if value else (None, None)
         elif name == "MinutesToArrival":
@@ -87,7 +96,7 @@ class Engine:
             return
         with self.lock:
             self.last_message_at = datetime.now(TIMEZONE)
-            self.apply_field(parts[3], value)
+            self.apply_field(parts[3], value, replayed=bool(msg.retain))
             self._persist_state()
         self.run_rules()
 
@@ -101,21 +110,23 @@ class Engine:
 
     # ---- rules ----
     def run_rules(self) -> None:
-        settings = store.load_settings()
-        with self.lock:
-            before = copy.deepcopy(self.memory)
-            alerts = evaluate(settings, self.state, self.memory, datetime.now(TIMEZONE))
-        for a in alerts:
-            try:
-                notify.send(settings["ntfy_topic"], a.title, a.message)
-                store.log_event(a.kind, f"{a.title}: {a.message}")
-            except Exception as e:  # a failed push must not stop the engine
-                log.exception("push failed")
-                store.log_event("error", f"Push failed: {e}")
-                # Undo the "already sent" mark so the next evaluation retries this reminder.
-                with self.lock:
-                    for f in _SENT_MARKS[a.kind]:
-                        setattr(self.memory, f, getattr(before, f))
+        with self._eval_lock:
+            settings = store.load_settings()
+            with self.lock:
+                before = copy.deepcopy(self.memory)
+                alerts = evaluate(settings, self.state, self.memory, datetime.now(TIMEZONE))
+            for a in alerts:
+                try:
+                    notify.send(settings["ntfy_topic"], a.title, a.message)
+                except Exception as e:  # a failed push must not stop the engine
+                    log.exception("push failed")
+                    # Undo the "already sent" mark so the next evaluation retries this reminder.
+                    with self.lock:
+                        for f in _SENT_MARKS[a.kind]:
+                            setattr(self.memory, f, getattr(before, f))
+                    _safe_log("error", f"Push failed: {e}")
+                    continue
+                _safe_log(a.kind, f"{a.title}: {a.message}")
 
     def _ticker(self) -> None:
         while not self._stop.wait(TICK_SECONDS):

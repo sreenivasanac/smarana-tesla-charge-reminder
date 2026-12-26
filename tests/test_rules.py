@@ -177,3 +177,22 @@ def test_failed_push_is_retried(tmp_path, monkeypatch):
     fail["on"] = False
     e.run_rules()
     assert sent == ["Almost home: plug in"]
+
+
+def test_drive_through_radius_then_back_alerts_again():
+    s, mem = settings(), Memory()
+    evaluate(s, car(FAR), mem, at(18))
+    assert [a.kind for a in evaluate(s, car(NEAR), mem, at(18, 5))] == ["gps"]
+    evaluate(s, car(FAR), mem, at(18, 15))  # drove past home without stopping
+    assert [a.kind for a in evaluate(s, car(NEAR), mem, at(18, 40))] == ["gps"]
+
+
+def test_replayed_location_is_not_fresh(tmp_path, monkeypatch):
+    import smarana.store as store
+
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    from smarana.engine import Engine
+
+    e = Engine()
+    e.apply_field("Location", {"latitude": 1.0, "longitude": 2.0}, replayed=True)
+    assert e.state.lat == 1.0 and e.state.location_at is None
